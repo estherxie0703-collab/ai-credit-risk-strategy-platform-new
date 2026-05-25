@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -72,7 +72,11 @@ async function api(path, options) {
     headers: { "Content-Type": "application/json" },
     ...options
   });
-  if (!response.ok) throw new Error(`API ${path} failed`);
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    const msg = Array.isArray(body.detail) ? body.detail[0]?.msg : body.detail;
+    throw new Error(msg || `API ${path} failed`);
+  }
   return response.json();
 }
 
@@ -81,6 +85,7 @@ function Shell() {
   const nav = [
     { id: "dashboard", label: "风险驾驶舱", icon: BarChart3 },
     { id: "approval", label: "信贷审批中心", icon: UserCheck },
+    { id: "funnel", label: "审批漏斗", icon: Activity },
     { id: "lab", label: "风控策略实验室", icon: SlidersHorizontal }
   ];
 
@@ -147,6 +152,7 @@ function Shell() {
         <div className="px-4 py-6 md:px-8">
           {active === "dashboard" && <Dashboard />}
           {active === "approval" && <ApprovalCenter />}
+          {active === "funnel" && <ApprovalFunnel />}
           {active === "lab" && <StrategyLab />}
         </div>
       </main>
@@ -199,7 +205,7 @@ function Dashboard() {
       </div>
 
       <div className="grid gap-5 xl:grid-cols-3">
-        <Panel title="风险分布" icon={BarChart3} className="xl:col-span-2">
+        <Panel title="风险评分分布" icon={BarChart3} className="xl:col-span-2">
           <ChartBox>
             <BarChart data={data.score_distribution}>
               <CartesianGrid stroke="#1d3554" vertical={false} />
@@ -217,6 +223,15 @@ function Dashboard() {
                 {data.risk_segments.map((_, index) => <Cell key={index} fill={riskColors[index]} />)}
               </Pie>
               <Tooltip contentStyle={tooltipStyle} />
+              <Legend
+                wrapperStyle={{ color: "#cbd5e1", fontSize: 12, paddingTop: 8 }}
+                iconType="circle"
+                payload={data.risk_segments.map((item, idx) => ({
+                  value: `等级 ${item.name}`,
+                  type: "circle",
+                  color: riskColors[idx],
+                }))}
+              />
             </PieChart>
           </ChartBox>
         </Panel>
@@ -261,11 +276,16 @@ function ApprovalCenter() {
   const [form, setForm] = useState(initialApplication);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
 
   async function evaluate() {
     setLoading(true);
+    setError(null);
+    setResult(null);
     try {
       setResult(await api("/api/evaluate", { method: "POST", body: JSON.stringify(form) }));
+    } catch (err) {
+      setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -295,6 +315,11 @@ function ApprovalCenter() {
             <SelectField label="手机号风险等级" value={form.phone_risk} options={optionSets.risk} onChange={(v) => setForm({ ...form, phone_risk: v })} />
             <SelectField label="IP风险等级" value={form.ip_risk} options={optionSets.risk} onChange={(v) => setForm({ ...form, ip_risk: v })} />
           </FieldGroup>
+          {error && (
+            <div className="rounded-md border border-danger/40 bg-danger/10 px-4 py-3 text-sm text-red-200">
+              {error}
+            </div>
+          )}
           <button onClick={evaluate} className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-3 font-semibold text-slate-950 transition hover:bg-[#36e6ba]">
             {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
             开始风控评估
@@ -354,6 +379,84 @@ function ApprovalCenter() {
   );
 }
 
+function ApprovalFunnel() {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    api("/api/funnel").then(setData).catch(() => setData(null));
+  }, []);
+
+  if (!data) return <Loading label="加载审批漏斗数据" />;
+
+  const stages = data.stages;
+  const total = stages[0].count;
+  const colors = ["#38bdf8", "#1dd8a7", "#f59e0b", "#a78bfa"];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col items-center py-4">
+        {stages.map((stage, i) => {
+          const widthPct = (stage.count / total) * 100;
+          return (
+            <div key={i} className="w-full flex flex-col items-center">
+              <div className="w-full max-w-2xl flex items-center gap-5">
+                <div className="flex-1 flex justify-center">
+                  <div
+                    className="relative h-14 rounded-lg flex items-center justify-center text-sm font-semibold transition-all"
+                    style={{
+                      width: `${Math.max(widthPct, 16)}%`,
+                      background: `linear-gradient(135deg, ${colors[i]}55, ${colors[i]}22)`,
+                      border: `1px solid ${colors[i]}66`,
+                    }}
+                  >
+                    <span className="text-slate-100 drop-shadow-sm">{stage.name}</span>
+                  </div>
+                </div>
+                <div className="w-32 shrink-0 text-right">
+                  <div className="text-xl font-bold text-slate-100">{cnNumber(stage.count)}</div>
+                  <div className="text-xs text-slate-400">{((stage.count / total) * 100).toFixed(1)}%</div>
+                </div>
+              </div>
+
+              {i < stages.length - 1 && (
+                <div className="w-full max-w-2xl flex items-center gap-5 py-2">
+                  <div className="flex-1 flex justify-center">
+                    <div className="flex items-center gap-2 text-sm text-slate-500">
+                      <span className="text-xs">▼</span>
+                      <span>{data.dropoffs[i].label}</span>
+                      <span className="font-mono text-slate-400">-{cnNumber(data.dropoffs[i].count)}</span>
+                    </div>
+                  </div>
+                  <div className="w-32 shrink-0"></div>
+                </div>
+              )}
+
+              {i === stages.length - 2 && (
+                <div className="w-full max-w-2xl flex items-center gap-5 pb-2">
+                  <div className="flex-1 flex justify-center">
+                    <div className="flex items-center gap-2 text-sm text-primary">
+                      <span className="text-xs">▲</span>
+                      <span>自动放款 {cnNumber(data.summary.auto_approved)} 人合并回流程</span>
+                    </div>
+                  </div>
+                  <div className="w-32 shrink-0"></div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-5">
+        <ResultCard label="自动放款" value={cnNumber(data.summary.auto_approved)} />
+        <ResultCard label="自动通过率" value={`${data.summary.auto_approve_rate}%`} />
+        <ResultCard label="人审通过率" value={`${data.summary.manual_pass_rate}%`} />
+        <ResultCard label="综合通过率" value={`${data.summary.overall_approval_rate}%`} />
+        <ResultCard label="机审拒绝率" value={`${data.summary.reject_rate}%`} />
+      </div>
+    </div>
+  );
+}
+
 function StrategyLab() {
   const [config, setConfig] = useState({ score_cutoff: 700, max_credit_limit: 80000, dti_threshold: 0.4, loan_count_threshold: 4 });
   const [data, setData] = useState(null);
@@ -385,15 +488,17 @@ function StrategyLab() {
             <ResultCard label="预期收益" value={`¥${cnNumber(Math.round(data.expected_profit))}`} />
           </div>
           <div className="grid gap-5 xl:grid-cols-3">
-            <Panel title="准入分数与坏账率关系" icon={LineChart} className="xl:col-span-2">
+            <Panel title="评分阈值调优曲线" icon={LineChart} className="xl:col-span-2">
               <ChartBox>
                 <ReLineChart data={data.cutoff_curve} margin={{ top: 8, right: 18, left: 0, bottom: 0 }}>
                   <CartesianGrid stroke="#1d3554" vertical={false} />
                   <XAxis dataKey="cutoff" stroke="#94a3b8" ticks={cutoffTicks} interval={0} minTickGap={0} />
-                  <YAxis stroke="#94a3b8" />
+                  <YAxis yAxisId="left" stroke="#94a3b8" domain={[0, 100]} />
+                  <YAxis yAxisId="right" orientation="right" stroke="#ef4444" />
                   <Tooltip contentStyle={tooltipStyle} />
-                  <Line dataKey="approval_rate" name="通过率" stroke="#1dd8a7" strokeWidth={2} />
-                  <Line dataKey="bad_rate" name="坏账率" stroke="#ef4444" strokeWidth={2} />
+                  <Legend wrapperStyle={{ color: "#cbd5e1", fontSize: 12 }} />
+                  <Line yAxisId="left" dataKey="approval_rate" name="通过率" stroke="#1dd8a7" strokeWidth={2} dot={false} />
+                  <Line yAxisId="right" dataKey="bad_rate" name="坏账率" stroke="#ef4444" strokeWidth={2} dot={false} />
                 </ReLineChart>
               </ChartBox>
             </Panel>
@@ -435,10 +540,25 @@ function FieldGroup({ title, children }) {
 }
 
 function NumberField({ label, value, onChange, step = "1" }) {
+  const [text, setText] = useState(() => String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) setText(String(value));
+  }, [value, focused]);
+
   return (
     <label className="block">
       <span className="mb-1 block text-xs text-slate-400">{label}</span>
-      <input className="input" type="number" step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+      <input className="input" type="number" step={step} value={text}
+        onFocus={() => { setFocused(true); setText(String(value)); }}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => {
+          setFocused(false);
+          const raw = text.trim();
+          onChange(raw === "" ? 0 : Number(raw));
+        }}
+      />
     </label>
   );
 }

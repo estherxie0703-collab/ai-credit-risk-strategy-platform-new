@@ -5,7 +5,7 @@ import random
 from functools import lru_cache
 from pathlib import Path
 
-from .risk_engine import evaluate_application
+from .risk_engine import StrategyConfig, evaluate_application
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_FILE = ROOT / "mock_data" / "credit_applications.csv"
@@ -122,4 +122,56 @@ def dashboard_metrics() -> dict:
         "daily_trend": trend,
         "risk_segments": grades,
         "region_heatmap": regions,
+    }
+
+
+def funnel_metrics() -> dict:
+    rows = load_records()
+    strategy = StrategyConfig()
+    evaluated = [{**row, **evaluate_application(row, strategy)} for row in rows]
+    total = len(evaluated)
+
+    score_pass = [r for r in evaluated if r["risk_score"] >= strategy.score_cutoff]
+    score_pass_count = len(score_pass)
+
+    auto_approved = [r for r in evaluated if r["decision"] == "Approve"]
+    auto_count = len(auto_approved)
+
+    manual_review_all = [r for r in evaluated if r["decision"] == "Manual Review"]
+    manual_review = [r for r in manual_review_all if r["risk_score"] >= strategy.score_cutoff]
+    manual_count = len(manual_review)
+
+    rejected = [r for r in evaluated if r["decision"] == "Reject"]
+    rejected_count = len(rejected)
+
+    manual_pass_rate = 0.50
+    manual_pass_count = round(manual_count * manual_pass_rate)
+    auto_in_score_pass = score_pass_count - manual_count  # in score-pass but not manual review (auto-approved + edge rejects)
+    final_count = auto_in_score_pass + manual_pass_count
+
+    stages = [
+        {"name": "申请进件", "count": total},
+        {"name": "评分通过", "count": score_pass_count},
+        {"name": "人工审核", "count": manual_count},
+        {"name": "放款成功", "count": final_count},
+    ]
+
+    dropoffs = [
+        {"from": 0, "to": 1, "count": total - score_pass_count, "label": "评分未达标"},
+        {"from": 1, "to": 2, "count": auto_in_score_pass, "label": "自动放款(跳过人审)"},
+        {"from": 2, "to": 3, "count": manual_count - manual_pass_count, "label": "人审拒绝"},
+    ]
+
+    return {
+        "stages": stages,
+        "dropoffs": dropoffs,
+        "summary": {
+            "auto_approved": auto_count,
+            "auto_approve_rate": round(auto_count / total * 100, 1),
+            "manual_pass_rate": round(manual_pass_rate * 100),
+            "manual_review_total": len(manual_review_all),
+            "overall_approval_rate": round(final_count / total * 100, 1),
+            "rejected": rejected_count,
+            "reject_rate": round(rejected_count / total * 100, 1),
+        },
     }

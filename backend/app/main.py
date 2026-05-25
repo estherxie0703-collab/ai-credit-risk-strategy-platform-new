@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
 from pydantic import BaseModel, Field
 
-from .data import dashboard_metrics, load_records
+from .data import dashboard_metrics, funnel_metrics, load_records
 from .risk_engine import StrategyConfig, evaluate_application, local_risk_explanation, simulate_strategy
 
 load_dotenv()
@@ -28,7 +28,7 @@ class ApplicationRequest(BaseModel):
     gender: str = "男"
     education: str = "本科"
     marital_status: str = "未婚"
-    monthly_income: int = Field(18000, ge=1000)
+    monthly_income: int = Field(18000, ge=0)
     work_years: float = Field(3.5, ge=0)
     occupation: str = "互联网/科技"
     current_debt: int = Field(6500, ge=0)
@@ -94,3 +94,8 @@ def strategy_simulation(request: StrategyRequest) -> dict:
 def samples(limit: int = 20) -> dict:
     rows = load_records()[:limit]
     return {"records": rows}
+
+
+@app.get("/api/funnel")
+def funnel() -> dict:
+    return funnel_metrics()
